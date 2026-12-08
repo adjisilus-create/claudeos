@@ -1,0 +1,207 @@
+name: Build ClaudeOS ISO
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates live-build debootstrap xorriso squashfs-tools \
+            grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed mtools dosfstools isolinux syslinux syslinux-common
+      - name: Generate ClaudeOS files
+        run: |
+          mkdir -p "."
+          cat > build.sh <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          # ClaudeOS : distribution Debian 13 legere pour portable HP 2019 (amd64, UEFI + BIOS).
+          # Modifie LOCALE / CLAVIER / FUSEAU si besoin.
+          set -e
+          LOCALE=fr_FR.UTF-8
+          CLAVIER=fr
+          FUSEAU=Europe/Paris
+
+          lb config \
+            --distribution trixie \
+            --architectures amd64 \
+            --linux-flavours amd64 \
+            --archive-areas "main contrib non-free non-free-firmware" \
+            --binary-images iso-hybrid \
+            --debian-installer live \
+            --debian-installer-gui true \
+            --apt-recommends false \
+            --iso-application "ClaudeOS" \
+            --iso-publisher "ClaudeOS" \
+            --iso-volume "ClaudeOS" \
+            --image-name claudeos \
+            --bootappend-live "boot=live components quiet locales=$LOCALE keyboard-layouts=$CLAVIER timezone=$FUSEAU"
+
+          lb build
+          CLAUDEOS_EOF
+          mkdir -p "config/hooks/live"
+          cat > config/hooks/live/0100-claudeos.hook.chroot <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          set -e
+          sed -i --follow-symlinks 's/^NAME=.*/NAME="ClaudeOS"/; s/^PRETTY_NAME=.*/PRETTY_NAME="ClaudeOS 1.0 (base Debian 13)"/' /etc/os-release || true
+          chmod +x /usr/local/bin/claudeos-firstlogin
+          systemctl enable thermald.service tlp.service || true
+          systemctl disable NetworkManager-wait-online.service || true
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml"
+          cat > config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'CLAUDEOS_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfwm4" version="1.0">
+            <property name="general" type="empty">
+              <property name="theme" type="string" value="Arc-Dark"/>
+              <property name="use_compositing" type="bool" value="false"/>
+            </property>
+          </channel>
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml"
+          cat > config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml <<'CLAUDEOS_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xsettings" version="1.0">
+            <property name="Net" type="empty">
+              <property name="ThemeName" type="string" value="Arc-Dark"/>
+              <property name="IconThemeName" type="string" value="Papirus-Dark"/>
+            </property>
+            <property name="Gtk" type="empty">
+              <property name="FontName" type="string" value="Inter 10"/>
+            </property>
+          </channel>
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/sysctl.d"
+          cat > config/includes.chroot/etc/sysctl.d/99-claudeos.conf <<'CLAUDEOS_EOF'
+          vm.swappiness = 100
+          vm.vfs_cache_pressure = 50
+          vm.dirty_background_ratio = 5
+          vm.dirty_ratio = 15
+          kernel.nmi_watchdog = 0
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/systemd"
+          cat > config/includes.chroot/etc/systemd/zram-generator.conf <<'CLAUDEOS_EOF'
+          [zram0]
+          zram-size = ram / 2
+          compression-algorithm = zstd
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/tlp.d"
+          cat > config/includes.chroot/etc/tlp.d/10-claudeos.conf <<'CLAUDEOS_EOF'
+          CPU_SCALING_GOVERNOR_ON_AC=powersave
+          CPU_SCALING_GOVERNOR_ON_BAT=powersave
+          CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
+          CPU_ENERGY_PERF_POLICY_ON_BAT=power
+          USB_AUTOSUSPEND=1
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/udev/rules.d"
+          cat > config/includes.chroot/etc/udev/rules.d/60-ioscheduler.rules <<'CLAUDEOS_EOF'
+          ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/scheduler}="none"
+          ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
+          ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/xdg/autostart"
+          cat > config/includes.chroot/etc/xdg/autostart/claudeos-firstlogin.desktop <<'CLAUDEOS_EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=ClaudeOS first login
+          Exec=/usr/local/bin/claudeos-firstlogin
+          OnlyShowIn=XFCE;
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/usr/local/bin"
+          cat > config/includes.chroot/usr/local/bin/claudeos-firstlogin <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          MARK="$HOME/.config/claudeos-firstlogin-done"
+          [ -f "$MARK" ] && exit 0
+          sleep 4
+          WP=/usr/share/backgrounds/claudeos.svg
+          N=0
+          for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep last-image); do
+            xfconf-query -c xfce4-desktop -p "$p" -s "$WP" && N=$((N+1))
+          done
+          [ "$N" -gt 0 ] && mkdir -p "$HOME/.config" && touch "$MARK"
+          notify-send "Bienvenue sur ClaudeOS" "Systeme leger, optimise pour ton portable." 2>/dev/null || true
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/usr/share/backgrounds"
+          cat > config/includes.chroot/usr/share/backgrounds/claudeos.svg <<'CLAUDEOS_EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" xmlns:c2pa="http://c2pa.org/manifest">
+          <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1a26"/><stop offset="1" stop-color="#2b2540"/></linearGradient></defs>
+          <rect width="1920" height="1080" fill="url(#g)"/>
+          <circle cx="1500" cy="300" r="380" fill="#d97757" fill-opacity="0.12"/>
+          <circle cx="1500" cy="300" r="220" fill="#d97757" fill-opacity="0.18"/>
+          <circle cx="300" cy="900" r="300" fill="#7f77dd" fill-opacity="0.10"/>
+          <metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYToxMDRmZGE1MC00MjI2LTRjYWYtYjVkMS0xYWQyM2M2NWM0ZmIAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaCzzLxZZ5MGsOxKpzioy0UMAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDo3YmNlZWVkNS1lOTY2LTRiY2UtYjk2Ny0xMzRiMzQ0ZjYxOTZscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNo4QNH1TbPFaNkwHVXeLW+KAAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggXlTeWa9QjF89FCVU9xLiz4v0lka+B58xag5M+W2BOD6kZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaEmlBIrI8j9F/tnHZj6HYCcAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIJ+KJpV/Inw1caMPnjXusI0wjygrwIt/TUqhtpWhJdT0ZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GQJEZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjEwNGZkYTUwLTQyMjYtNGNhZi1iNWQxLTFhZDIzYzY1YzRmYi9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjc4YTU5NjYxLWVlOGMtNGE5NC04MGZiLTRlNzI5OGJkZTI0ZnJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBeVN5Zr1CMXz0UJVT3EuLPi/SWRr4HnzFqDkz5bYE4PqJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggVJPqzdo77rv2pmT1tyDKa8nhyHN4UibUIiEGfA5Kv/SiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggylYpJz2lCr7KsFCe8XlJVA6IJzXW9rJhbdBlK1ktKcR0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQKUJMh7NXeUD1vJ/zi6Jx9b7qNGR/ScaLMifT21dPD9kssBV0DNPSQdoNUioqGyOTv2fv2eNwInBwTP6ktAqOQ4=</c2pa:manifest></metadata></svg>
+          CLAUDEOS_EOF
+          mkdir -p "config/package-lists"
+          cat > config/package-lists/claudeos.list.chroot <<'CLAUDEOS_EOF'
+          xserver-xorg-core
+          xserver-xorg-input-libinput
+          libgl1-mesa-dri
+          mesa-vulkan-drivers
+          intel-media-va-driver-non-free
+          xfce4
+          xfce4-terminal
+          xfce4-whiskermenu-plugin
+          xfce4-pulseaudio-plugin
+          xfce4-power-manager
+          xfce4-notifyd
+          xfce4-screenshooter
+          lightdm
+          lightdm-gtk-greeter
+          dbus-x11
+          polkitd
+          pkexec
+          libnotify-bin
+          network-manager
+          network-manager-gnome
+          wpasupplicant
+          bluez
+          blueman
+          pipewire-audio
+          pavucontrol
+          firefox-esr
+          firefox-esr-l10n-fr
+          mousepad
+          ristretto
+          file-roller
+          thunar-archive-plugin
+          gvfs
+          gvfs-backends
+          udisks2
+          ntfs-3g
+          exfatprogs
+          xdg-user-dirs
+          xdg-utils
+          librsvg2-common
+          arc-theme
+          papirus-icon-theme
+          adwaita-icon-theme
+          fonts-inter
+          fonts-noto-core
+          fonts-noto-color-emoji
+          tlp
+          thermald
+          systemd-zram-generator
+          intel-microcode
+          firmware-linux
+          firmware-iwlwifi
+          firmware-realtek
+          firmware-atheros
+          firmware-misc-nonfree
+          sudo
+          htop
+          fastfetch
+          curl
+          git
+          CLAUDEOS_EOF
+      - name: Build ISO
+        run: sh build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claudeos-iso
+          path: "*.iso"
+          compression-level: 0
