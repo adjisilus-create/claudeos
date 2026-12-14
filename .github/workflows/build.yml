@@ -48,12 +48,11 @@ jobs:
           cat > config/hooks/live/0100-claudeos.hook.chroot <<'CLAUDEOS_EOF'
           #!/bin/sh
           set -e
-          sed -i --follow-symlinks 's/^NAME=.*/NAME="ClaudeOS"/; s/^PRETTY_NAME=.*/PRETTY_NAME="ClaudeOS 1.1 (base Debian 13)"/' /etc/os-release || true
+          sed -i --follow-symlinks 's/^NAME=.*/NAME="ClaudeOS"/; s/^PRETTY_NAME=.*/PRETTY_NAME="ClaudeOS 1.2 (base Debian 13)"/' /etc/os-release || true
           chmod +x /usr/local/bin/claudeos-firstlogin
           systemctl enable thermald.service tlp.service || true
           systemctl disable NetworkManager-wait-online.service || true
           CLAUDEOS_EOF
-          mkdir -p "config/hooks/live"
           cat > config/hooks/live/0200-jeux.hook.chroot <<'CLAUDEOS_EOF'
           #!/bin/sh
           # Jeux : installation optionnelle (une erreur ici ne casse pas la construction)
@@ -67,7 +66,87 @@ jobs:
           done
           exit 0
           CLAUDEOS_EOF
+          cat > config/hooks/live/0300-extras.hook.chroot <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          # Fonctions "systeme complet" : installation optionnelle (une erreur ne casse pas la construction)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update || true
+          for p in libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-fr vlc atril xfce4-taskmanager xfce4-clipman-plugin lxpolkit baobab gnome-disk-utility timeshift synaptic flatpak ufw cups system-config-printer hplip earlyoom irqbalance preload redshift-gtk; do
+            apt-get install -y --no-install-recommends "$p" || echo "Paquet ignore : $p"
+          done
+          chmod +x /usr/local/bin/claudeos-gaming-mode /usr/local/bin/claudeos-gaming-toggle 2>/dev/null || true
+          chmod 0440 /etc/sudoers.d/claudeos-gaming 2>/dev/null || true
+          visudo -cf /etc/sudoers.d/claudeos-gaming >/dev/null 2>&1 || rm -f /etc/sudoers.d/claudeos-gaming
+          systemctl enable earlyoom.service irqbalance.service ufw.service 2>/dev/null || true
+          sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf 2>/dev/null || true
+          flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null || true
+          exit 0
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/skel/.config/xfce4/panel"
+          cat > config/includes.chroot/etc/skel/.config/xfce4/panel/whiskermenu-1.rc <<'CLAUDEOS_EOF'
+          favorites=firefox-esr.desktop,thunar.desktop,xfce4-terminal.desktop,steam.desktop,libreoffice-writer.desktop,vlc.desktop,xfce-settings-manager.desktop,claudeos-gaming-mode.desktop
+          show-button-title=false
+          CLAUDEOS_EOF
           mkdir -p "config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml"
+          cat > config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'CLAUDEOS_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-desktop" version="1.0">
+            <property name="desktop-icons" type="empty">
+              <property name="style" type="int" value="2"/>
+              <property name="file-icons" type="empty">
+                <property name="show-home" type="bool" value="true"/>
+                <property name="show-trash" type="bool" value="true"/>
+                <property name="show-filesystem" type="bool" value="false"/>
+                <property name="show-removable" type="bool" value="true"/>
+              </property>
+            </property>
+          </channel>
+          CLAUDEOS_EOF
+          cat > config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml <<'CLAUDEOS_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-panel" version="1.0">
+            <property name="configver" type="int" value="2"/>
+            <property name="panels" type="array">
+              <value type="int" value="1"/>
+              <property name="dark-mode" type="bool" value="true"/>
+              <property name="panel-1" type="empty">
+                <property name="position" type="string" value="p=10;x=0;y=0"/>
+                <property name="length" type="uint" value="100"/>
+                <property name="position-locked" type="bool" value="true"/>
+                <property name="size" type="uint" value="40"/>
+                <property name="plugin-ids" type="array">
+                  <value type="int" value="1"/>
+                  <value type="int" value="2"/>
+                  <value type="int" value="3"/>
+                  <value type="int" value="4"/>
+                  <value type="int" value="5"/>
+                  <value type="int" value="6"/>
+                  <value type="int" value="7"/>
+                  <value type="int" value="8"/>
+                </property>
+              </property>
+            </property>
+            <property name="plugins" type="empty">
+              <property name="plugin-1" type="string" value="whiskermenu"/>
+              <property name="plugin-2" type="string" value="tasklist">
+                <property name="grouping" type="uint" value="1"/>
+                <property name="show-labels" type="bool" value="false"/>
+              </property>
+              <property name="plugin-3" type="string" value="separator">
+                <property name="expand" type="bool" value="true"/>
+                <property name="style" type="uint" value="0"/>
+              </property>
+              <property name="plugin-4" type="string" value="systray"/>
+              <property name="plugin-5" type="string" value="pulseaudio"/>
+              <property name="plugin-6" type="string" value="power-manager-plugin"/>
+              <property name="plugin-7" type="string" value="clock">
+                <property name="mode" type="uint" value="2"/>
+                <property name="digital-time-format" type="string" value="%H:%M"/>
+              </property>
+              <property name="plugin-8" type="string" value="actions"/>
+            </property>
+          </channel>
+          CLAUDEOS_EOF
           cat > config/includes.chroot/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'CLAUDEOS_EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfwm4" version="1.0">
@@ -89,6 +168,10 @@ jobs:
             </property>
           </channel>
           CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/etc/sudoers.d"
+          cat > config/includes.chroot/etc/sudoers.d/claudeos-gaming <<'CLAUDEOS_EOF'
+          %sudo ALL=(root) NOPASSWD: /usr/local/bin/claudeos-gaming-mode
+          CLAUDEOS_EOF
           mkdir -p "config/includes.chroot/etc/sysctl.d"
           cat > config/includes.chroot/etc/sysctl.d/99-claudeos.conf <<'CLAUDEOS_EOF'
           vm.swappiness = 100
@@ -97,6 +180,9 @@ jobs:
           vm.dirty_ratio = 15
           kernel.nmi_watchdog = 0
           vm.max_map_count = 2147483642
+          net.core.default_qdisc = fq
+          net.ipv4.tcp_congestion_control = bbr
+          fs.inotify.max_user_watches = 524288
           CLAUDEOS_EOF
           mkdir -p "config/includes.chroot/etc/systemd"
           cat > config/includes.chroot/etc/systemd/zram-generator.conf <<'CLAUDEOS_EOF'
@@ -111,6 +197,8 @@ jobs:
           CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
           CPU_ENERGY_PERF_POLICY_ON_BAT=power
           USB_AUTOSUSPEND=1
+          CPU_BOOST_ON_AC=1
+          CPU_HWP_DYN_BOOST_ON_AC=1
           CLAUDEOS_EOF
           mkdir -p "config/includes.chroot/etc/udev/rules.d"
           cat > config/includes.chroot/etc/udev/rules.d/60-ioscheduler.rules <<'CLAUDEOS_EOF'
@@ -131,14 +219,50 @@ jobs:
           #!/bin/sh
           MARK="$HOME/.config/claudeos-firstlogin-done"
           [ -f "$MARK" ] && exit 0
-          sleep 4
+          sleep 5
           WP=/usr/share/backgrounds/claudeos.svg
-          N=0
-          for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep last-image); do
-            xfconf-query -c xfce4-desktop -p "$p" -s "$WP" && N=$((N+1))
+          for m in $(xrandr 2>/dev/null | awk '/ connected/{print $1}'); do
+            for ws in 0 1 2 3; do
+              P="/backdrop/screen0/monitor$m/workspace$ws"
+              xfconf-query -c xfce4-desktop -p "$P/last-image" -n -t string -s "$WP"
+              xfconf-query -c xfce4-desktop -p "$P/image-style" -n -t int -s 5
+            done
           done
-          [ "$N" -gt 0 ] && mkdir -p "$HOME/.config" && touch "$MARK"
+          mkdir -p "$HOME/.config" && touch "$MARK"
           notify-send "Bienvenue sur ClaudeOS" "Systeme leger, optimise pour ton portable." 2>/dev/null || true
+          CLAUDEOS_EOF
+          cat > config/includes.chroot/usr/local/bin/claudeos-gaming-mode <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          # Mode jeu : on | off | toggle (lance avec sudo)
+          STATE=/run/claudeos-gaming
+          setgov() {
+            for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do
+              echo "$1" > "$c/scaling_governor" 2>/dev/null
+              [ -w "$c/energy_performance_preference" ] && echo "$2" > "$c/energy_performance_preference"
+            done
+          }
+          case "$1" in
+            on)  setgov performance performance; touch "$STATE"; echo "Mode jeu active : performances maximales" ;;
+            off) tlp start >/dev/null 2>&1; rm -f "$STATE"; echo "Mode normal : economie d'energie reactivee" ;;
+            toggle) if [ -f "$STATE" ]; then "$0" off; else "$0" on; fi ;;
+            *) echo "usage: claudeos-gaming-mode on|off|toggle" ;;
+          esac
+          CLAUDEOS_EOF
+          cat > config/includes.chroot/usr/local/bin/claudeos-gaming-toggle <<'CLAUDEOS_EOF'
+          #!/bin/sh
+          MSG=$(sudo /usr/local/bin/claudeos-gaming-mode toggle 2>&1)
+          notify-send "ClaudeOS - Mode jeu" "$MSG" 2>/dev/null || true
+          CLAUDEOS_EOF
+          mkdir -p "config/includes.chroot/usr/share/applications"
+          cat > config/includes.chroot/usr/share/applications/claudeos-gaming-mode.desktop <<'CLAUDEOS_EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Mode Jeu
+          Comment=Active ou coupe le mode performances maximales
+          Icon=applications-games
+          Exec=/usr/local/bin/claudeos-gaming-toggle
+          Terminal=false
+          Categories=Game;System;
           CLAUDEOS_EOF
           mkdir -p "config/includes.chroot/usr/share/backgrounds"
           cat > config/includes.chroot/usr/share/backgrounds/claudeos.svg <<'CLAUDEOS_EOF'
@@ -190,6 +314,7 @@ jobs:
           exfatprogs
           xdg-user-dirs
           xdg-utils
+          x11-xserver-utils
           librsvg2-common
           arc-theme
           papirus-icon-theme
@@ -219,3 +344,35 @@ jobs:
           name: claudeos-iso
           path: "*.iso"
           compression-level: 0
+      - name: Capture real screenshots (QEMU)
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          apt-get install -y qemu-system-x86 qemu-utils socat imagemagick
+          mkdir -p captures
+          ISO=$(ls *.iso | head -1)
+          qemu-system-x86_64 -machine accel=kvm:tcg -m 3072 -smp 2 \
+            -cdrom "$ISO" -boot d -vga std -display none \
+            -monitor unix:/tmp/mon,server,nowait &
+          sleep 8
+          mon() { echo "$1" | socat - UNIX-CONNECT:/tmp/mon > /dev/null; }
+          snap() { mon "screendump /tmp/s.ppm"; sleep 2; convert /tmp/s.ppm "captures/$1.png"; }
+          sleep 15
+          snap 01-menu-demarrage
+          mon "sendkey ret"
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 40
+            snap "02-demarrage-$i"
+          done
+          mon "sendkey ctrl-alt-t"
+          sleep 6
+          for k in f q s t f e t c h ret; do mon "sendkey $k"; sleep 0.3; done
+          sleep 5
+          snap 03-terminal
+          mon "quit" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: claudeos-captures
+          path: captures/*.png
+          if-no-files-found: warn
